@@ -46,8 +46,10 @@ function selectors(scope: string) {
     // 탭 컬럼. 0.15: pane > A, 0.16~0.19: pane > W > A, 0.20: pane > W > S > A (A가 탭 행의 부모). W 바로 아래 요소를 컬럼으로 쓴다.
     COLUMN: `:is(${PANE} > div:has(> ${ROW_ANY}), ${PANE} > div > div:has(${ROW_ANY}))`,
     WRAP: `${PANE} > div:has(> div ${ROW_ANY})`,
-    // 세션 내용(B): 탭 행이 없는 pane 직계 자식
-    CONTENT: `${PANE}:has(${ROW_ANY}) > div:not(:has(${ROW_ANY}))`,
+    // 0.21: 헤더가 W 없이 pane 직계 자식(탭 행을 품은 S 바로 앞)
+    HEAD: `${PANE} > div:not(:has(${ROW_ANY})):has(+ div ${ROW_ANY})`,
+    // 세션 내용(B): 탭 행이 없는 pane 직계 자식. 0.21 헤더는 제외
+    CONTENT: `${PANE}:has(${ROW_ANY}) > div:not(:has(${ROW_ANY})):not(:has(+ div ${ROW_ANY}))`,
     // 탭 한 칸: slot > (드롭 표시선?, hoverFrame > TAB + 닫기, 드롭 표시선?)
     SLOT: `${SCROLL} div:has(> div > ${TAB})`,
     // 탭이 가로 한 줄에 다 들어가면(requiresHorizontalScrollFallback=false) Paseo는 +를 탭 목록 끝에 두고 툴바(…)에서 뺀다.
@@ -61,23 +63,27 @@ const current = () => selectors(hostScope(g[SHARED]?.hosts?.keys() ?? []));
  DOM(0.12~0.15): pane > [A: div > (bg, drag, ROW)] + [B: 세션 내용]
  DOM(0.16): pane > [W: div > (헤더?, A)] + [B]  — 헤더가 W 안이라 pane을 가로로 못 돌린다.
  DOM(0.20): pane > [W: div > (헤더?, S: div > (drag, A))] + [B]  — 창 드래그 영역(S)이 A를 한 겹 더 감싼다.
+ DOM(0.21): pane > [헤더?] + [S: div > (drag, A)] + [B]  — W가 사라져 S가 WRAP, A가 COLUMN이 된다.
  → A를 pane 기준 absolute(top은 헤더 아래, CSS 앵커)로 왼쪽에 붙이고 B에 왼쪽 여백을 준다.
  ROW > (measure, scrollContainer > SCROLL > content > tabSlot* + newTab?, toolbar(newTab?, maximize?, splitMenu))
 */
 export function css(scope: string): string {
-  const { PANE, ROW, COLUMN, WRAP, CONTENT, SCROLL, SLOT, INLINE } = selectors(scope);
+  const { PANE, ROW, COLUMN, WRAP, HEAD, CONTENT, SCROLL, SLOT, INLINE } = selectors(scope);
   const w = `var(${VAR}, ${DEFAULT_W}px)`;
   return `
 /* W는 static으로 둬 A의 기준을 pane으로. A의 top은 W 안 헤더 아래(앵커), 헤더가 없으면 0. */
 ${PANE} { anchor-scope: --pvt-head; }
 ${WRAP} { position: static !important; }
-${WRAP} > div:not(:has(${ROW_ANY})) { anchor-name: --pvt-head; }
+/* 0.21: S 안의 드래그 오버레이·상단 리사이저(+ 형제)는 헤더가 아니므로 앵커에서 뺀다. */
+${WRAP} > div:not(:has(${ROW_ANY})):not([data-window-drag-region], [data-window-drag-region] + div), ${HEAD} { anchor-name: --pvt-head; }
 ${COLUMN} { position: absolute !important; left: 0; bottom: 0; top: anchor(--pvt-head bottom, 0px); width: ${w}; min-width: ${w}; max-width: ${w}; height: auto !important; }
 ${CONTENT} { margin-left: ${w} !important; }
 /* 0.20: 컬럼(S) 안의 A가 컬럼 높이를 채우게 */
 ${COLUMN} > div:has(> ${ROW_ANY}) { flex: 1 1 auto !important; min-height: 0 !important; }
 /* 탭 바 밑의 창 드래그 배경은 없앤다. 컬럼이 drag 영역이면 탭·손잡이·토글이 포인터 이벤트를 못 받는다. */
 ${COLUMN} > div[style*="app-region: drag"] { display: none !important; }
+/* 0.21: 드래그 오버레이(absolute 100%)가 static이 된 S 안에 남으면 pane 전체를 덮어 내용 스크롤·클릭을 막는다. */
+${WRAP} > [data-window-drag-region] { display: none !important; }
 ${COLUMN}::after { content: ""; position: absolute; top: 0; bottom: 0; right: -${HANDLE / 2}px; width: ${HANDLE}px; cursor: col-resize; z-index: 50; app-region: no-drag; -webkit-app-region: no-drag; background: linear-gradient(var(--pvt-handle, transparent), var(--pvt-handle, transparent)) center / 2px 100% no-repeat; }
 /* 손잡이 위·크기 조절 중(속성은 끝날 때까지 유지): 경계선을 강조색으로(더블클릭하면 기본 너비) */
 ${COLUMN}[${HANDLE_ATTR}] { --pvt-handle: var(--colors-accent, #3b82f6); }
@@ -230,7 +236,7 @@ export function layoutWorks(): boolean | null {
   const row = [...doc.querySelectorAll(current().ROW)].find((e) => e.getBoundingClientRect().width > 0);
   const pane = row?.closest('[data-testid^="workspace-pane-"]');
   if (!row || !pane) return null;
-  const content = pane.querySelector(':scope > div:not(:has([data-testid="workspace-tabs-row"]))');
+  const content = pane.querySelector(':scope > div:not(:has([data-testid="workspace-tabs-row"])):not(:has(+ div [data-testid="workspace-tabs-row"]))');
   return !!content && content.getBoundingClientRect().left >= row.getBoundingClientRect().right - 2;
 }
 
